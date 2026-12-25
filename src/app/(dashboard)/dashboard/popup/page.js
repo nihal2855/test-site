@@ -5,12 +5,14 @@ import Link from "next/link";
 import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import {
     AlertCircle,
+    AlertTriangle,
     ArrowLeft,
     CheckCircle2,
     ExternalLink,
     ImagePlus,
     Link2,
     Loader2,
+    RefreshCw,
     Save,
     Trash2,
     X,
@@ -169,6 +171,9 @@ export default function DashboardPopupPage() {
 
     const [loadingDoc, setLoadingDoc] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [refreshingCache, setRefreshingCache] = useState(false);
+    const [lastRefreshedAt, setLastRefreshedAt] = useState(null);
+    const [cacheStatus, setCacheStatus] = useState(null);
 
     const [isEnabled, setIsEnabled] = useState(false);
     const [savedImage, setSavedImage] = useState("");
@@ -267,12 +272,55 @@ export default function DashboardPopupPage() {
         }
     };
 
+    const handleRefreshCache = async () => {
+        if (!user || refreshingCache || saving) return;
+
+        setRefreshingCache(true);
+        setCacheStatus(null);
+        setErrorMsg("");
+        setSuccessMsg("");
+
+        try {
+            const idToken = await user.getIdToken(true);
+            const res = await fetch("/api/revalidate-popup", {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${idToken}`,
+                },
+                cache: "no-store",
+            });
+
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data?.revalidated === false) {
+                throw new Error(
+                    data?.error || `Cache refresh failed (HTTP ${res.status}).`
+                );
+            }
+
+            setLastRefreshedAt(new Date());
+            setCacheStatus({
+                type: "success",
+                message: "Homepage popup cache refreshed successfully.",
+            });
+        } catch (err) {
+            console.error("Failed to refresh popup cache:", err);
+            setCacheStatus({
+                type: "error",
+                message:
+                    err?.message || "Failed to refresh homepage popup cache.",
+            });
+        } finally {
+            setRefreshingCache(false);
+        }
+    };
+
     const handleSave = async (event) => {
         event.preventDefault();
-        if (!user || saving) return;
+        if (!user || saving || refreshingCache) return;
 
         setErrorMsg("");
         setSuccessMsg("");
+        setCacheStatus(null);
 
         const linkCheck = validateLinkUrl(linkUrl);
         if (!linkCheck.valid) {
@@ -351,16 +399,26 @@ export default function DashboardPopupPage() {
                 headers: {
                     Authorization: `Bearer ${idToken}`,
                 },
+                cache: "no-store",
             });
 
-            if (revalRes.ok) {
+            const revalData = await revalRes.json().catch(() => ({}));
+
+            if (revalRes.ok && revalData?.revalidated !== false) {
+                setLastRefreshedAt(new Date());
                 setSuccessMsg(
                     "Popup saved and homepage cache refreshed successfully."
                 );
             } else {
+                const revalError =
+                    revalData?.error || `HTTP ${revalRes.status}`;
                 setSuccessMsg(
-                    "Popup saved to Firestore, but homepage cache refresh failed."
+                    "Popup saved to Firestore, but automatic cache refresh failed. Please click Refresh Cache above."
                 );
+                setCacheStatus({
+                    type: "error",
+                    message: `Automatic cache refresh failed (${revalError}). Please click Refresh Cache.`,
+                });
             }
         } catch (err) {
             console.error("Failed to save popup:", err);
@@ -440,7 +498,71 @@ export default function DashboardPopupPage() {
                 </Link>
             </div>
 
-            <div className="mt-8 grid gap-6 lg:grid-cols-12">
+            {/* Refresh Cache Bar + Warning */}
+            <div className="mt-6 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                <div className="flex items-start gap-2.5 text-xs leading-5 text-amber-900 sm:text-sm">
+                    <AlertTriangle
+                        className="mt-0.5 h-4 w-4 shrink-0 text-amber-600"
+                        aria-hidden="true"
+                    />
+                    <div>
+                        <p>
+                            <span className="font-semibold">Warning:</span> Click{" "}
+                            <span className="font-semibold">Refresh Cache</span> after
+                            every update so changes appear on the live homepage.
+                        </p>
+                        {lastRefreshedAt && (
+                            <p className="mt-0.5 text-[11px] text-amber-800/80">
+                                Last refreshed at{" "}
+                                {lastRefreshedAt.toLocaleTimeString([], {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                    second: "2-digit",
+                                })}
+                            </p>
+                        )}
+                    </div>
+                </div>
+
+                <button
+                    type="button"
+                    onClick={handleRefreshCache}
+                    disabled={refreshingCache || saving}
+                    className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#0d4a85] bg-white px-4 py-2 text-sm font-semibold text-[#0d4a85] transition hover:bg-[#0d4a85] hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                    <RefreshCw
+                        className={`h-4 w-4 ${refreshingCache ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                    />
+                    {refreshingCache ? "Refreshing..." : "Refresh Cache"}
+                </button>
+            </div>
+
+            {cacheStatus && (
+                <div
+                    role="status"
+                    aria-live="polite"
+                    className={`mt-3 flex items-start gap-2 rounded-xl border px-4 py-3 text-xs font-medium ${cacheStatus.type === "success"
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                            : "border-red-200 bg-red-50 text-red-700"
+                        }`}
+                >
+                    {cacheStatus.type === "success" ? (
+                        <CheckCircle2
+                            className="mt-0.5 h-4 w-4 shrink-0"
+                            aria-hidden="true"
+                        />
+                    ) : (
+                        <AlertCircle
+                            className="mt-0.5 h-4 w-4 shrink-0"
+                            aria-hidden="true"
+                        />
+                    )}
+                    <span>{cacheStatus.message}</span>
+                </div>
+            )}
+
+            <div className="mt-6 grid gap-6 lg:grid-cols-12">
                 {/* Form */}
                 <form
                     onSubmit={handleSave}
@@ -595,7 +717,7 @@ export default function DashboardPopupPage() {
                     <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-100 pt-5">
                         <button
                             type="submit"
-                            disabled={saving}
+                            disabled={saving || refreshingCache}
                             className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#0d4a85] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#093866] disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {saving ? (

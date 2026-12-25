@@ -10,16 +10,24 @@ export const dynamic = "force-dynamic";
 function getFirebaseAdminApp() {
     if (getApps().length > 0) return getApps()[0];
 
-    const projectId =
+    const projectId = (
         process.env.FIREBASE_PROJECT_ID ||
-        process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
-    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-    const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
+        process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
+        ""
+    ).trim();
+    const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || "").trim();
+    const privateKey = (process.env.FIREBASE_PRIVATE_KEY || "")
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .replace(/\\n/g, "\n");
 
-    if (!projectId || !clientEmail || !privateKey) {
-        throw new Error(
-            "Missing Firebase Admin env vars (FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY)."
-        );
+    const missing = [];
+    if (!projectId) missing.push("FIREBASE_PROJECT_ID");
+    if (!clientEmail) missing.push("FIREBASE_CLIENT_EMAIL");
+    if (!privateKey) missing.push("FIREBASE_PRIVATE_KEY");
+
+    if (missing.length > 0) {
+        throw new Error(`Missing env vars: ${missing.join(", ")}`);
     }
 
     return initializeApp({
@@ -39,7 +47,10 @@ export async function POST(request) {
     } catch (err) {
         console.error("Firebase Admin init error:", err);
         return NextResponse.json(
-            { error: "Server credentials are not configured." },
+            {
+                revalidated: false,
+                error: err?.message || "Server credentials are not configured.",
+            },
             { status: 500 }
         );
     }
@@ -47,14 +58,17 @@ export async function POST(request) {
     const authHeader = request.headers.get("authorization") || "";
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        return NextResponse.json(
+            { revalidated: false, error: "Unauthorized" },
+            { status: 401 }
+        );
     }
 
     try {
         const decoded = await getAuth(adminApp).verifyIdToken(match[1]);
         if (!decoded?.email_verified) {
             return NextResponse.json(
-                { error: "Email verification required" },
+                { revalidated: false, error: "Email verification required" },
                 { status: 403 }
             );
         }
@@ -67,13 +81,21 @@ export async function POST(request) {
 
         if (role !== "admin" && role !== "editor") {
             return NextResponse.json(
-                { error: "Admin or Editor access required" },
+                { revalidated: false, error: "Admin or Editor access required" },
                 { status: 403 }
             );
         }
     } catch (err) {
         console.error("Popup revalidation auth error:", err);
-        return NextResponse.json({ error: "Invalid token" }, { status: 401 });
+        return NextResponse.json(
+            {
+                revalidated: false,
+                error: err?.code
+                    ? `Auth error: ${err.code}`
+                    : "Invalid token",
+            },
+            { status: 401 }
+        );
     }
 
     try {
@@ -91,7 +113,10 @@ export async function POST(request) {
     } catch (err) {
         console.error("Failed to revalidate popup cache:", err);
         return NextResponse.json(
-            { revalidated: false, error: "Failed to revalidate cache." },
+            {
+                revalidated: false,
+                error: err?.message || "Failed to revalidate cache.",
+            },
             { status: 500 }
         );
     }
